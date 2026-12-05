@@ -1,0 +1,8 @@
+[package]
+name = "gta6-runner"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "victory"
+path = "src/main.rs"
