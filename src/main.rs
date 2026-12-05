@@ -57,14 +57,14 @@ fn run() -> Result<(), String> {
         Some("log-summary") => {
             let path = args
                 .next()
-                .ok_or_else(|| "usage: latency-prototype log-summary <darner-log>".to_owned())?;
+                .ok_or_else(|| "usage: gta6-runner-tools log-summary <darner-log>".to_owned())?;
             summarize_log(Path::new(&path))
         }
         Some("priority-probe") => {
             let value = args
                 .next()
                 .ok_or_else(|| {
-                    "usage: latency-prototype priority-probe <normal|above-normal|high>"
+                    "usage: gta6-runner-tools priority-probe <normal|above-normal|high>"
                         .to_owned()
                 })?;
             launch_priority_probe(&value)
@@ -92,7 +92,7 @@ fn reject_game_launch(mut args: impl Iterator<Item = String>) -> Result<(), Stri
     }
 
     Err(
-        "Xbox GDK runtime is not implemented. This feasibility runner accepts the AmericasLauncher command but deliberately does not open or launch the game executable."
+        "This diagnostics binary does not launch games. Use the adjacent victory.exe runtime."
             .to_owned(),
     )
 }
@@ -212,7 +212,7 @@ fn shader_command(mut args: impl Iterator<Item = String>) -> Result<(), String> 
         None => compile_fixture_shader(),
         Some("compile") => compile_shader_file(args),
         _ => Err(
-            "usage: victory shader [compile --input <hlsl> --output <dxil> --profile <target> [--entry <name>] [--overwrite]]"
+            "usage: gta6-runner-tools shader [compile --input <hlsl> --output <dxil> --profile <target> [--entry <name>] [--overwrite]]"
                 .to_owned(),
         ),
     }
@@ -299,7 +299,7 @@ fn parse_shader_compile_args(
         }
     }
 
-    let usage = "usage: victory shader compile --input <hlsl> --output <dxil> --profile <target> [--entry <name>] [--overwrite]";
+    let usage = "usage: gta6-runner-tools shader compile --input <hlsl> --output <dxil> --profile <target> [--entry <name>] [--overwrite]";
     let options = ShaderCompileOptions {
         input: input.ok_or_else(|| usage.to_owned())?,
         output: output.ok_or_else(|| usage.to_owned())?,
@@ -495,8 +495,7 @@ mod tests {
             "--execute".to_owned(),
         ];
         let error = reject_game_launch(args.into_iter()).unwrap_err();
-        assert!(error.contains("runtime is not implemented"));
-        assert!(error.contains("does not open or launch"));
+        assert!(error.contains("does not launch games"));
     }
 
     #[test]

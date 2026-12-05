@@ -1,37 +1,35 @@
-# GTA 6 runtime feasibility prototype
+# GTA 6 Runner
 
-This is a host-side feasibility harness, not an Xbox emulator. It does not open or modify game files and cannot load `game_scarlett_master.exe`.
+This project packages the GPL-3.0-or-later Darner runtime with a small `victory.exe` adapter for AmericasLauncher. The adapter forwards the launcher's `run "<gameExe>" --execute` command to Darner and returns its exit code. This is an experimental compatibility runtime, not an official Xbox GDK implementation or a guarantee that every title build will run.
 
-The binary is named `victory.exe` and accepts the AmericasLauncher Custom Runner command `victory.exe run "<gameExe>" --execute`. That command currently returns an explicit "runtime not implemented" error without opening or launching the target. This checks the runner CLI contract only; the Launch button will not start the game yet.
+The adapter defaults Darner's runtime home/data and shader cache to `%LOCALAPPDATA%\GTA6Runner\data` and `%LOCALAPPDATA%\GTA6Runner\cache`, separate from a standalone Darner installation. Explicit non-empty `DARNER_HOME` and `DARNER_CACHE_DIR` environment variables are respected.
 
-The initial checks are deliberately narrow:
+## Components
 
-- `probe` reports whether the Windows D3D12 runtime and the Windows SDK's DXC compiler can be found. This is an environment check, not proof of Xbox GDK compatibility.
-- `shader` compiles a bundled synthetic HLSL pixel shader with the installed DXC. It does not compile game shaders.
-- `shader compile` compiles an explicitly selected HLSL source file to DXIL with DXC. It does not inspect, extract, or convert compiled Xbox game assets.
-- `gpu-probe` reports D3D12 GPU timestamp and queue-submit-to-fence timings for an empty synthetic command list. Build the helper first with `powershell -ExecutionPolicy Bypass -File .\scripts\build-d3d12-probe.ps1`. These are not game frame timings or input-to-photon latency.
-- `priority-probe <normal|above-normal|high>` launches a child copy of the prototype and changes only that test process's priority. It does not change the game process.
-- `log-summary <path>` summarizes Darner Streamline present-call and latency-marker timings. Those metrics are not end-to-end input-to-photon latency.
+- `victory.exe` forwards game-launch commands to `darner.exe`. It routes the existing `shader compile` helper command to `gta6-runner-tools.exe`.
+- `darner.exe` provides the upstream runtime, shader translation/cache, and its own CLI/settings.
+- `gta6-runner-tools.exe` retains host probes, synthetic HLSL compilation, log summaries, and priority diagnostics. These do not modify or launch game files.
 
-Present-call and latency-marker times from Streamline logs are internal runtime timings, not input-to-photon latency. A real-game comparison requires a runnable compatible backend and a repeatable input-to-photon measurement method. Frame Generation must be compared separately from upscaling and Reflex; average FPS alone is not a latency result.
+The standard AmericasLauncher build command builds the entire workspace, including both runtime executables. `victory.exe run ... --execute` currently invokes Darner's low-level `run` command; Darner's separate `play` command exposes its own resolution, upscaler, Reflex, and frame-generation switches and is not substituted because its CLI contract differs from the launcher command.
 
-Darner's public source describes `DARNER_THIN=1` as deferring command-list work to its worker path; its submission queue defaults to 64 submissions (documented as about two frames) and a present queue of one. This is a plausible performance/latency trade-off to test, not proof of any particular latency cause: [thin command lists](https://github.com/tyr0nsur/Darner/blob/main/crates/darner-gpu/src/list/thin.rs) and [queue limits](https://github.com/tyr0nsur/Darner/blob/main/crates/darner-gpu/src/queue/behind.rs).
+Streamline present-call timings are internal runtime metrics, not input-to-photon latency. Performance changes must be compared in the same scene with a repeatable input-to-photon measurement; average FPS alone is not a latency result. Do not assume that compiling HLSL source produces or updates a game's Xbox shader assets.
 
-No DLSS, frame-generation, resolution, texture, shader-precompile, or game-launch controls are exposed until a supported runtime interface exists.
-
-## Run
+## Diagnostics
 
 ```powershell
-cargo run -- probe
-cargo run -- shader
-cargo run -- shader compile --input "C:\shaders\sample.hlsl" --output "C:\shaders\sample.dxil" --profile ps_6_0 --entry main
-cargo run -- gpu-probe
-cargo run -- log-summary "C:\path\to\darner-play.log"
-cargo run -- priority-probe above-normal
+cargo run --bin gta6-runner-tools -- probe
+cargo run --bin gta6-runner-tools -- shader
+cargo run --bin gta6-runner-tools -- shader compile --input "C:\shaders\sample.hlsl" --output "C:\shaders\sample.dxil" --profile ps_6_0 --entry main
+cargo run --bin gta6-runner-tools -- log-summary "C:\path\to\darner-play.log"
+cargo run --bin gta6-runner-tools -- priority-probe above-normal
 ```
 
-The compiler refuses to replace an existing output unless `--overwrite` is passed. Use this only with HLSL source files you are authorized to compile. It does not make shader compilation available for `game_scarlett_master.exe`: that would require the original shader source/build inputs and a compatible Xbox development/runtime toolchain.
+The HLSL compiler refuses to replace an existing output unless `--overwrite` is passed. Use it only with source files you are authorized to compile. It does not compile or patch a game's packaged shaders.
 
 `DXC_PATH` may be set to an explicit `dxc.exe` path if automatic Windows SDK discovery does not find it.
 
-AmericasLauncher Custom Runners builds the expected binary with `cargo build --release --workspace`; the executable path is `target\release\victory.exe`.
+## Upstream and build
+
+Darner is vendored at the pinned upstream revision documented in `UPSTREAM.md`, with its license and source notices preserved. The release profile uses thin LTO and 16 codegen units instead of upstream's fat LTO/single codegen unit to reduce build resource pressure. This can affect performance, so it must be included in any latency comparison.
+
+AmericasLauncher Custom Runners builds with `cargo +stable-x86_64-pc-windows-msvc build --release --workspace`. The executable path is `target\release\victory.exe`; Darner is built beside it as `target\release\darner.exe`.
