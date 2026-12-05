@@ -8,6 +8,7 @@ The initial checks are deliberately narrow:
 
 - `probe` reports whether the Windows D3D12 runtime and the Windows SDK's DXC compiler can be found. This is an environment check, not proof of Xbox GDK compatibility.
 - `shader` compiles a bundled synthetic HLSL pixel shader with the installed DXC. It does not compile game shaders.
+- `shader compile` compiles an explicitly selected HLSL source file to DXIL with DXC. It does not inspect, extract, or convert compiled Xbox game assets.
 - `gpu-probe` reports D3D12 GPU timestamp and queue-submit-to-fence timings for an empty synthetic command list. Build the helper first with `powershell -ExecutionPolicy Bypass -File .\scripts\build-d3d12-probe.ps1`. These are not game frame timings or input-to-photon latency.
 - `priority-probe <normal|above-normal|high>` launches a child copy of the prototype and changes only that test process's priority. It does not change the game process.
 - `log-summary <path>` summarizes Darner Streamline present-call and latency-marker timings. Those metrics are not end-to-end input-to-photon latency.
@@ -23,10 +24,13 @@ No DLSS, frame-generation, resolution, texture, shader-precompile, or game-launc
 ```powershell
 cargo run -- probe
 cargo run -- shader
+cargo run -- shader compile --input "C:\shaders\sample.hlsl" --output "C:\shaders\sample.dxil" --profile ps_6_0 --entry main
 cargo run -- gpu-probe
 cargo run -- log-summary "C:\path\to\darner-play.log"
 cargo run -- priority-probe above-normal
 ```
+
+The compiler refuses to replace an existing output unless `--overwrite` is passed. Use this only with HLSL source files you are authorized to compile. It does not make shader compilation available for `game_scarlett_master.exe`: that would require the original shader source/build inputs and a compatible Xbox development/runtime toolchain.
 
 `DXC_PATH` may be set to an explicit `dxc.exe` path if automatic Windows SDK discovery does not find it.
 

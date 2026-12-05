@@ -51,7 +51,7 @@ fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
     match args.next().as_deref() {
         Some("probe") => probe(),
-        Some("shader") => compile_fixture_shader(),
+        Some("shader") => shader_command(args),
         Some("gpu-probe") => run_gpu_probe(),
         Some("run") => reject_game_launch(args),
         Some("log-summary") => {
@@ -207,6 +207,17 @@ fn find_dxc() -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
+fn shader_command(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    match args.next().as_deref() {
+        None => compile_fixture_shader(),
+        Some("compile") => compile_shader_file(args),
+        _ => Err(
+            "usage: victory shader [compile --input <hlsl> --output <dxil> --profile <target> [--entry <name>] [--overwrite]]"
+                .to_owned(),
+        ),
+    }
+}
+
 fn compile_fixture_shader() -> Result<(), String> {
     let dxc = find_dxc().ok_or_else(|| {
         "DXC was not found; set DXC_PATH to the Windows SDK x64 dxc.exe".to_owned()
@@ -215,36 +226,160 @@ fn compile_fixture_shader() -> Result<(), String> {
         .join("fixtures")
         .join("latency_probe.hlsl");
     let output = env::temp_dir().join(format!("gta6-latency-probe-{}.dxil", std::process::id()));
-
-    let start = Instant::now();
-    let status = Command::new(&dxc)
-        .args(["-T", "ps_6_0", "-E", "main", "-Fo"])
-        .arg(&output)
-        .arg(&source)
-        .status()
-        .map_err(|error| format!("failed to start {}: {error}", dxc.display()))?;
-    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-
-    if !status.success() {
-        if output.is_file() {
-            fs::remove_file(&output)
-                .map_err(|error| format!("could not remove failed DXIL output: {error}"))?;
-        }
-        return Err(format!("DXC exited with status {status:?}"));
-    }
-    let output_size = fs::metadata(&output)
-        .map_err(|error| format!("DXC output was not created: {error}"))?
-        .len();
+    let result = compile_hlsl(&dxc, &source, &output, "ps_6_0", "main", true)?;
     fs::remove_file(&output)
         .map_err(|error| format!("could not remove temporary DXIL output: {error}"))?;
 
     println!("compiler={}", dxc.display());
     println!("shader=synthetic-fixture");
-    println!("compile_wall_ms={elapsed_ms:.3}");
-    println!("dxil_bytes={output_size}");
+    println!("compile_wall_ms={:.3}", result.elapsed_ms);
+    println!("dxil_bytes={}", result.output_size);
     println!("gpu_execution=not_measured");
     println!("end_to_end_latency=not_measured");
     Ok(())
+}
+
+struct ShaderCompileResult {
+    elapsed_ms: f64,
+    output_size: u64,
+}
+
+fn compile_shader_file(args: impl Iterator<Item = String>) -> Result<(), String> {
+    let options = parse_shader_compile_args(args)?;
+    let dxc = find_dxc().ok_or_else(|| {
+        "DXC was not found; set DXC_PATH to the Windows SDK x64 dxc.exe".to_owned()
+    })?;
+    let result = compile_hlsl(
+        &dxc,
+        &options.input,
+        &options.output,
+        &options.profile,
+        &options.entry,
+        options.overwrite,
+    )?;
+
+    println!("compiler={}", dxc.display());
+    println!("shader={}", options.input.display());
+    println!("profile={}", options.profile);
+    println!("entry={}", options.entry);
+    println!("output={}", options.output.display());
+    println!("compile_wall_ms={:.3}", result.elapsed_ms);
+    println!("dxil_bytes={}", result.output_size);
+    println!("game_shader=not_inferred");
+    println!("gpu_execution=not_measured");
+    Ok(())
+}
+
+struct ShaderCompileOptions {
+    input: PathBuf,
+    output: PathBuf,
+    profile: String,
+    entry: String,
+    overwrite: bool,
+}
+
+fn parse_shader_compile_args(
+    args: impl Iterator<Item = String>,
+) -> Result<ShaderCompileOptions, String> {
+    let mut input = None;
+    let mut output = None;
+    let mut profile = None;
+    let mut entry = "main".to_owned();
+    let mut overwrite = false;
+    let mut args = args;
+
+    while let Some(argument) = args.next() {
+        match argument.as_str() {
+            "--input" => input = Some(PathBuf::from(shader_arg_value("--input", &mut args)?)),
+            "--output" => output = Some(PathBuf::from(shader_arg_value("--output", &mut args)?)),
+            "--profile" => profile = Some(shader_arg_value("--profile", &mut args)?),
+            "--entry" => entry = shader_arg_value("--entry", &mut args)?,
+            "--overwrite" => overwrite = true,
+            _ => return Err(format!("unknown shader compile option: {argument}")),
+        }
+    }
+
+    let usage = "usage: victory shader compile --input <hlsl> --output <dxil> --profile <target> [--entry <name>] [--overwrite]";
+    let options = ShaderCompileOptions {
+        input: input.ok_or_else(|| usage.to_owned())?,
+        output: output.ok_or_else(|| usage.to_owned())?,
+        profile: profile.ok_or_else(|| usage.to_owned())?,
+        entry,
+        overwrite,
+    };
+
+    if options.profile.trim().is_empty() {
+        return Err("shader profile cannot be empty".to_owned());
+    }
+    if options.entry.trim().is_empty() {
+        return Err("shader entry point cannot be empty".to_owned());
+    }
+    Ok(options)
+}
+
+fn shader_arg_value(name: &str, args: &mut impl Iterator<Item = String>) -> Result<String, String> {
+    args.next()
+        .ok_or_else(|| format!("{name} requires a value"))
+}
+
+fn compile_hlsl(
+    dxc: &Path,
+    source: &Path,
+    output: &Path,
+    profile: &str,
+    entry: &str,
+    overwrite: bool,
+) -> Result<ShaderCompileResult, String> {
+    if !source.is_file() {
+        return Err(format!("shader source is not a file: {}", source.display()));
+    }
+    if output.exists() && !overwrite {
+        return Err(format!(
+            "output already exists: {}; pass --overwrite to replace it",
+            output.display()
+        ));
+    }
+    if output.exists() {
+        let canonical_source = source
+            .canonicalize()
+            .map_err(|error| format!("cannot resolve shader source path: {error}"))?;
+        let canonical_output = output
+            .canonicalize()
+            .map_err(|error| format!("cannot resolve shader output path: {error}"))?;
+        if canonical_source == canonical_output {
+            return Err("shader output must not overwrite the source file".to_owned());
+        }
+    }
+
+    let start = Instant::now();
+    let result = Command::new(dxc)
+        .args(["-T", profile, "-E", entry, "-Fo"])
+        .arg(output)
+        .arg(source)
+        .output()
+        .map_err(|error| format!("failed to start {}: {error}", dxc.display()))?;
+    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+
+    if !result.status.success() {
+        if !overwrite && output.is_file() {
+            fs::remove_file(output)
+                .map_err(|error| format!("could not remove failed DXIL output: {error}"))?;
+        }
+        return Err(format!(
+            "DXC exited with status {:?}\n{}{}",
+            result.status,
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        ));
+    }
+
+    let output_size = fs::metadata(output)
+        .map_err(|error| format!("DXC output was not created: {error}"))?
+        .len();
+    Ok(ShaderCompileResult {
+        elapsed_ms,
+        output_size,
+    })
 }
 
 fn summarize_log(path: &Path) -> Result<(), String> {
@@ -336,7 +471,10 @@ fn set_current_process_priority(_value: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{number_after, parse_streamline_timing, reject_game_launch};
+    use super::{
+        number_after, parse_shader_compile_args, parse_streamline_timing, reject_game_launch,
+    };
+    use std::path::PathBuf;
 
     #[test]
     fn parses_streamline_timing_without_treating_it_as_end_to_end_latency() {
@@ -367,6 +505,35 @@ mod tests {
         assert_eq!(
             reject_game_launch(args.into_iter()).unwrap_err(),
             "usage: victory run <game-exe> --execute"
+        );
+    }
+
+    #[test]
+    fn parses_shader_compile_options_and_defaults_the_entry_point() {
+        let args = [
+            "--input",
+            r"C:\shaders\sample.hlsl",
+            "--output",
+            r"C:\shaders\sample.dxil",
+            "--profile",
+            "ps_6_0",
+        ]
+        .map(str::to_owned);
+        let options = parse_shader_compile_args(args.into_iter()).unwrap();
+
+        assert_eq!(options.input, PathBuf::from(r"C:\shaders\sample.hlsl"));
+        assert_eq!(options.output, PathBuf::from(r"C:\shaders\sample.dxil"));
+        assert_eq!(options.profile, "ps_6_0");
+        assert_eq!(options.entry, "main");
+        assert!(!options.overwrite);
+    }
+
+    #[test]
+    fn rejects_shader_options_without_values() {
+        let args = ["--input", "sample.hlsl", "--output"].map(str::to_owned);
+        assert_eq!(
+            parse_shader_compile_args(args.into_iter()).err().unwrap(),
+            "--output requires a value"
         );
     }
 }
